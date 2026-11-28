@@ -40,6 +40,7 @@ def _integer(value: Any, name: str, minimum: int, maximum: int) -> int:
 
 
 INACTIVE = ("idle", "offline", "done")
+STUDIO_TURN_SECONDS = 180
 
 
 def resources_conflict(left: list[str], right: list[str]) -> bool:
@@ -60,7 +61,9 @@ class Store:
         self.project_root = Path(project_root).resolve() if project_root else None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as db:
-            db.executescript("""
+            # WAL lets several sessions read status and inboxes while one writes.
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(f"""
                 CREATE TABLE IF NOT EXISTS agents (
                     agent TEXT PRIMARY KEY, provider TEXT NOT NULL, task TEXT NOT NULL,
                     status TEXT NOT NULL, last_seen REAL NOT NULL,
@@ -89,6 +92,21 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS messages_recipient ON messages(recipient, id);
                 CREATE INDEX IF NOT EXISTS requests_state ON requests(status, id);
+                -- Old desktop processes and new CLI sessions write the same queue.
+                -- Fix a Studio turn's deadline on acquire, across both transports.
+                CREATE TRIGGER IF NOT EXISTS bound_studio_turn
+                AFTER UPDATE OF lease_until ON requests
+                WHEN NEW.status='held' AND instr(NEW.resources, '"studio:control"') > 0
+                  AND NEW.lease_until > CASE WHEN OLD.status='held' THEN OLD.lease_until
+                                            ELSE NEW.updated_at + {STUDIO_TURN_SECONDS} END
+                BEGIN
+                    UPDATE requests SET
+                        lease_until=CASE WHEN OLD.status='held' THEN OLD.lease_until
+                                         ELSE NEW.updated_at + {STUDIO_TURN_SECONDS} END,
+                        ttl_seconds=CASE WHEN OLD.status='held' THEN OLD.ttl_seconds
+                                         ELSE {STUDIO_TURN_SECONDS} END
+                    WHERE id=NEW.id;
+                END;
             """)
 
     def _connect(self) -> sqlite3.Connection:
@@ -176,9 +194,11 @@ class Store:
         now = time.time()
         for row in db.execute("SELECT * FROM requests WHERE status='held' AND lease_until<=?",
                               (now,)).fetchall():
-            self._end(db, row, "expired", "its lease ran out with no activity from the holder, so it was released")
+            self._end(db, row, "expired", "its lease deadline passed")
         for row in db.execute("SELECT r.* FROM requests r JOIN agents a ON a.agent=r.agent "
-                              "WHERE r.status IN ('held','queued') AND a.status IN (?,?,?)", INACTIVE).fetchall():
+                              "WHERE r.status IN ('held','queued') AND a.status IN (?,?,?) "
+                              # The owner's desktop window reports idle presence every 30 s; their claims still expire.
+                              "AND lower(a.provider)<>'human' AND r.agent<>'owner'", INACTIVE).fetchall():
             self._end(db, row, "released" if row["status"] == "held" else "cancelled",
                       "its agent is idle, offline or done, and only a working agent may hold or wait for a lock")
         for row in db.execute("SELECT r.* FROM requests r JOIN agents a ON a.agent=r.agent "
@@ -186,8 +206,9 @@ class Store:
             self._end(db, row, "cancelled", f"its agent showed no activity for {row['ttl_seconds']} s; request again when ready")
 
     def _keepalive(self, db: sqlite3.Connection, agent: str) -> None:
-        """A holder's own commands keep its claims for another TTL; silence lets them expire."""
-        db.execute("UPDATE requests SET lease_until=MAX(lease_until, ? + ttl_seconds) WHERE agent=? AND status='held'",
+        """Activity renews ordinary claims. Shared Studio turns have a fixed deadline."""
+        db.execute("""UPDATE requests SET lease_until=MAX(lease_until, ? + ttl_seconds)
+                      WHERE agent=? AND status='held' AND instr(resources, '"studio:control"')=0""",
                    (time.time(), agent))
 
     def _resume(self, db: sqlite3.Connection, agent: str) -> None:
@@ -195,6 +216,14 @@ class Store:
         if db.execute("UPDATE agents SET status='working',updated_at=? WHERE agent=? AND status IN (?,?,?)",
                       (time.time(), agent, *INACTIVE)).rowcount:
             self._event(db, agent, "status: working (requested or holds a resource)", "agents")
+
+    def enqueue(self, db, agent, scopes, purpose, ttl):
+        self._resume(db, agent)
+        now = time.time()
+        request_id = db.execute("INSERT INTO requests(agent,resources,purpose,status,ttl_seconds,lease_until,created_at,updated_at) "
+                                "VALUES(?,?,?,'queued',?,NULL,?,?)", (agent, json.dumps(scopes), purpose, ttl, now, now)).lastrowid
+        self._event(db, agent, f"Queued #{request_id}: {', '.join(scopes)} — {purpose}", "resources")
+        return self._request(db, request_id)
 
     def _blockers(self, db: sqlite3.Connection, request: dict) -> list[dict]:
         blockers = []
@@ -333,15 +362,10 @@ class Store:
                                   "its agent marked its last open task done, and a done agent cannot hold or wait for a lock")
                 return {"ok": True, "task": self._task(db, task_id)}
             if action == "request":
-                self._resume(db, agent)
                 scopes = self._scopes(payload.get("resources"))
                 purpose = _text(payload.get("purpose"), "purpose", 1000)
                 ttl = _integer(payload.get("ttl_seconds", 300), "ttl_seconds", 60, 1800)
-                now = time.time()
-                request_id = db.execute("INSERT INTO requests(agent,resources,purpose,status,ttl_seconds,lease_until,created_at,updated_at) "
-                                        "VALUES(?,?,?,'queued',?,NULL,?,?)", (agent, json.dumps(scopes), purpose, ttl, now, now)).lastrowid
-                self._event(db, agent, f"Queued #{request_id}: {', '.join(scopes)} — {purpose}", "resources")
-                return {"ok": True, "request": self._request(db, request_id)}
+                return {"ok": True, "request": self.enqueue(db, agent, scopes, purpose, ttl)}
             request_id = _integer(payload.get("request_id"), "request_id", 1, 2**63 - 1)
             request = self._request(db, request_id)
             if action != "resolve" and request["agent"] != agent:
@@ -363,6 +387,8 @@ class Store:
             elif action == "renew":
                 if request["status"] != "held":
                     raise BridgeError(409, "only a held claim may be renewed; an expired claim was already released, so request it again")
+                if "studio:control" in request["resources"]:
+                    raise BridgeError(409, "Studio turns have a fixed deadline. Finish cleanup, release and requeue for another pass.")
                 ttl = _integer(payload.get("ttl_seconds", request["ttl_seconds"]), "ttl_seconds", 60, 1800)
                 db.execute("UPDATE requests SET ttl_seconds=?,lease_until=?,updated_at=? WHERE id=?", (ttl, now + ttl, now, request_id))
             elif action == "release":

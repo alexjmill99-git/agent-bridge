@@ -180,8 +180,8 @@ class ClaimTests(StoreCase):
         self.assertEqual("expired", self.release(held)["status"])  # late release is harmless
         self.assertEqual("held", self.acquire(waiting)["status"])
 
-    def test_holder_activity_keeps_a_claim_but_cannot_revive_an_expired_one(self):
-        held = self.acquire(self.request("busy", "studio:control"))
+    def test_holder_activity_keeps_a_file_claim_but_cannot_revive_an_expired_one(self):
+        held = self.acquire(self.request("busy", "file:src/startup.luau"))
         with closing(sqlite3.connect(self.db)) as db:
             with db:
                 db.execute("UPDATE requests SET lease_until=? WHERE id=?", (time.time() + 5, held["id"]))
@@ -192,6 +192,24 @@ class ClaimTests(StoreCase):
         self.expire(held)
         self.action("heartbeat", agent="busy", task="back after the lease ran out")
         self.assertEqual("expired", self.find_request(held["id"])["status"])
+
+    def test_studio_has_a_fixed_turn_and_requeues_behind_waiters(self):
+        held = self.acquire(self.request("busy", "studio:control", ttl_seconds=1800))
+        deadline = held["lease_until"]
+        self.assertEqual(180, deadline - held["updated_at"])
+        waiter = self.request("next", "studio:control")
+        self.action("heartbeat", agent="busy", status="working")
+        self.action("send", agent="busy", text="Reviewing captures")
+        self.assertEqual(deadline, self.acquire(held)["lease_until"])
+        self.assert_error(409, "renew", agent="busy", request_id=held["id"])
+        # An older desktop process can still send its original blanket keepalive.
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE requests SET lease_until=lease_until+900 WHERE id=?", (held["id"],))
+        self.assertEqual(deadline, self.find_request(held["id"])["lease_until"])
+        self.release(held)
+        later = self.request("busy", "studio:control")
+        self.assertFalse(later["can_acquire"])
+        self.assertEqual("held", self.acquire(waiter)["status"])
 
     def test_reading_the_inbox_proves_presence_but_does_not_extend_a_claim(self):
         held = self.acquire(self.request("reader", "studio:control"))
