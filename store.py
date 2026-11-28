@@ -92,6 +92,11 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS messages_recipient ON messages(recipient, id);
                 CREATE INDEX IF NOT EXISTS requests_state ON requests(status, id);
+                CREATE TABLE IF NOT EXISTS private_sessions (
+                    agent TEXT PRIMARY KEY, folder TEXT NOT NULL, file TEXT NOT NULL UNIQUE,
+                    studio_id TEXT, pid INTEGER, started REAL, rojo_pid INTEGER, rojo_started REAL,
+                    port INTEGER, state TEXT NOT NULL, opened REAL NOT NULL
+                );
                 -- Old desktop processes and new CLI sessions write the same queue.
                 -- Fix a Studio turn's deadline on acquire, across both transports.
                 CREATE TRIGGER IF NOT EXISTS bound_studio_turn
@@ -222,7 +227,7 @@ class Store:
         now = time.time()
         request_id = db.execute("INSERT INTO requests(agent,resources,purpose,status,ttl_seconds,lease_until,created_at,updated_at) "
                                 "VALUES(?,?,?,'queued',?,NULL,?,?)", (agent, json.dumps(scopes), purpose, ttl, now, now)).lastrowid
-        self._event(db, agent, f"Queued #{request_id}: {', '.join(scopes)} — {purpose}", "resources")
+        self._event(db, agent, f"Queued #{request_id}: {', '.join(scopes)} â€” {purpose}", "resources")
         return self._request(db, request_id)
 
     def _blockers(self, db: sqlite3.Connection, request: dict) -> list[dict]:
@@ -355,7 +360,7 @@ class Store:
                         raise BridgeError(403, "task belongs to another agent")
                     db.execute("UPDATE tasks SET title=?,status=?,scopes=?,updated_at=? WHERE id=?",
                                (title, status, json.dumps(scopes), now, task_id))
-                self._event(db, agent, f"Task #{task_id}: {status} — {title}", "tasks")
+                self._event(db, agent, f"Task #{task_id}: {status} â€” {title}", "tasks")
                 if status == "done" and not db.execute("SELECT 1 FROM tasks WHERE agent=? AND status<>'done'", (agent,)).fetchone():
                     for row in db.execute("SELECT * FROM requests WHERE agent=? AND status IN ('held','queued')", (agent,)).fetchall():
                         self._end(db, row, "released" if row["status"] == "held" else "cancelled",
@@ -412,5 +417,5 @@ class Store:
                     raise BridgeError(400, "resolution requires a note saying why the claim is being ended")
                 status = "cancelled" if request["status"] == "queued" else "released"
                 db.execute("UPDATE requests SET status=?,updated_at=? WHERE id=?", (status, now, request_id))
-            self._event(db, agent, f"{action.capitalize()} #{request_id}: {', '.join(request['resources'])}" + (f" — {note}" if note else ""), "resources")
+            self._event(db, agent, f"{action.capitalize()} #{request_id}: {', '.join(request['resources'])}" + (f" â€” {note}" if note else ""), "resources")
             return {"ok": True, "request": self._request(db, request_id)}
