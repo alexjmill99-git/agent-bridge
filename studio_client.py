@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 
+import psutil
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -16,12 +17,59 @@ from project_settings import MAIN_PLACE
 from store import BridgeError
 
 
-def studio_install() -> Path:
-    import winreg
+def _registered_install():
+    try:
+        import winreg
 
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Roblox\RobloxStudio") as key:
-        content, _ = winreg.QueryValueEx(key, "ContentFolder")
-    return Path(content).resolve().parent
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Roblox\RobloxStudio") as key:
+            content, _ = winreg.QueryValueEx(key, "ContentFolder")
+        if isinstance(content, str) and content and Path(content).is_absolute():
+            return Path(content).parent
+    except (ImportError, OSError):
+        return None
+
+
+def _studio_candidates():
+    for process in psutil.process_iter(["name"]):
+        if (process.info["name"] or "").casefold() == "robloxstudiobeta.exe":
+            try:
+                executable = process.exe()
+            except (psutil.AccessDenied, psutil.NoSuchProcess):
+                continue
+            if executable:
+                yield Path(executable).parent
+
+    registered = _registered_install()
+    if registered:
+        yield registered
+
+    roots = [os.environ.get(name) for name in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)")]
+    installed = []
+    for root in filter(None, roots):
+        for directory in (Path(root) / "Roblox" / "Versions").glob("version-*"):
+            try:
+                modified = (directory / "RobloxStudioBeta.exe").stat().st_mtime_ns
+            except OSError:
+                continue
+            installed.append((modified, directory))
+    for _, directory in sorted(installed, reverse=True):
+        yield directory
+
+
+def studio_install() -> Path:
+    checked = set()
+    for directory in _studio_candidates():
+        if directory in checked:
+            continue
+        checked.add(directory)
+        if all((directory / name).is_file() for name in ("RobloxStudioBeta.exe", "StudioMCP.exe")):
+            return directory
+    raise BridgeError(
+        503,
+        "Could not find RobloxStudioBeta.exe and StudioMCP.exe together in a "
+        "running Studio installation, the Roblox Studio registry location or Roblox/Versions. "
+        "Open or update Roblox Studio and retry.",
+    )
 
 
 @asynccontextmanager
