@@ -227,7 +227,7 @@ class BridgeWindow:
             pass
         if not self.pending_snapshot:
             self.pending_snapshot = True
-            self._submit(self.store.snapshot, self._render)
+            self._submit(self.store.dashboard_snapshot, self._render)
         if time.monotonic() - self.last_heartbeat > 30:
             self.last_heartbeat = time.monotonic()
             self._submit(lambda: self.store.dispatch("heartbeat", {"agent": "owner", "status": "idle"}), lambda _: None)
@@ -291,6 +291,13 @@ class BridgeWindow:
             lines = ["Studio is free."]
         if waiting:
             lines.append("Waiting: " + ", ".join(f'{r["agent"]} (#{r["id"]})' for r in waiting))
+        private = snapshot.get("private_tests", [])
+        if private:
+            lines.append("Private tests: " + ", ".join(r["agent"] for r in private))
+        for operation in snapshot.get("integrations", [])[:3]:
+            receipt = json.loads(operation.get("receipt") or "{}")
+            version = f" · version {receipt['version']}" if receipt.get("version") else ""
+            lines.append(f'#{operation["request_id"]} {operation["agent"]}: {operation["status"]}{version}')
         self._set_text(self.studio_turn, "\n".join(lines))
         if self.requests.selection():
             self._request_detail()

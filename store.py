@@ -97,6 +97,24 @@ class Store:
                     studio_id TEXT, pid INTEGER, started REAL, rojo_pid INTEGER, rojo_started REAL,
                     port INTEGER, state TEXT NOT NULL, opened REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS integrations (
+                    request_id INTEGER PRIMARY KEY REFERENCES requests(id), agent TEXT NOT NULL,
+                    plan TEXT NOT NULL, status TEXT NOT NULL, stage TEXT NOT NULL DEFAULT '',
+                    studio_id TEXT, receipt TEXT, detail TEXT, first_check INTEGER,
+                    created REAL NOT NULL, updated REAL NOT NULL
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS one_cloud_operation ON integrations((1))
+                    WHERE status IN ('running','uncertain');
+                CREATE TABLE IF NOT EXISTS workflow_tasks (
+                    agent TEXT PRIMARY KEY, game_change INTEGER NOT NULL, finished REAL
+                );
+                CREATE TRIGGER IF NOT EXISTS workflow_done_guard BEFORE UPDATE OF status ON agents
+                WHEN NEW.status='done' AND EXISTS (
+                    SELECT 1 FROM workflow_tasks WHERE agent=NEW.agent AND finished IS NULL)
+                BEGIN
+                    SELECT RAISE(ABORT,'Use finish_task to verify integration and private cleanup');
+                END;
+
                 -- Old desktop processes and new CLI sessions write the same queue.
                 -- Fix a Studio turn's deadline on acquire, across both transports.
                 CREATE TRIGGER IF NOT EXISTS bound_studio_turn
@@ -227,7 +245,7 @@ class Store:
         now = time.time()
         request_id = db.execute("INSERT INTO requests(agent,resources,purpose,status,ttl_seconds,lease_until,created_at,updated_at) "
                                 "VALUES(?,?,?,'queued',?,NULL,?,?)", (agent, json.dumps(scopes), purpose, ttl, now, now)).lastrowid
-        self._event(db, agent, f"Queued #{request_id}: {', '.join(scopes)} â€” {purpose}", "resources")
+        self._event(db, agent, f"Queued #{request_id}: {', '.join(scopes)} — {purpose}", "resources")
         return self._request(db, request_id)
 
     def _blockers(self, db: sqlite3.Connection, request: dict) -> list[dict]:
@@ -282,7 +300,32 @@ class Store:
                     "SELECT id FROM (SELECT id FROM messages ORDER BY id DESC LIMIT 300) ORDER BY id")],
                 "tasks": [self._task(db, row[0]) for row in db.execute("SELECT id FROM tasks ORDER BY id DESC")],
                 "requests": [self._request(db, row[0]) for row in db.execute("SELECT id FROM requests ORDER BY id")],
+                "private_tests": [dict(row) for row in db.execute("SELECT agent,file,studio_id,state FROM private_sessions WHERE state<>'closed'")],
+                "integrations": [dict(row) for row in db.execute("SELECT request_id,agent,status,stage,receipt,detail FROM integrations ORDER BY updated DESC LIMIT 20")],
             }
+
+    def dashboard_snapshot(self) -> dict:
+        """Sweep leases briefly, then render only the active queue in a read transaction."""
+        with self._transaction():
+            pass
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+            agents = [dict(r) for r in db.execute("SELECT * FROM agents ORDER BY agent")]
+            for agent in agents:
+                agent["online"] = agent["status"] != "offline" and time.time() - agent["last_seen"] < 120
+            messages = [dict(r) for r in db.execute("SELECT * FROM (SELECT * FROM messages ORDER BY id DESC LIMIT 300) ORDER BY id")]
+            acks = {}
+            if messages:
+                for row in db.execute("SELECT message_id,agent FROM acknowledgments WHERE message_id>=? ORDER BY agent", (messages[0]["id"],)):
+                    acks.setdefault(row[0], []).append(row[1])
+            for message in messages:
+                message["to"] = message.pop("recipient")
+                message["acks"] = acks.get(message["id"], [])
+            return {"agents": agents, "messages": messages,
+                    "tasks": [self._task(db, r[0]) for r in db.execute("SELECT id FROM tasks WHERE status<>'done' ORDER BY id DESC")],
+                    "requests": [self._request(db, r[0]) for r in db.execute("SELECT id FROM requests WHERE status IN ('held','queued') ORDER BY id")],
+                    "private_tests": [dict(r) for r in db.execute("SELECT agent,file,studio_id,state FROM private_sessions WHERE state<>'closed'")],
+                    "integrations": [dict(r) for r in db.execute("SELECT request_id,agent,status,stage,receipt,detail FROM integrations ORDER BY updated DESC LIMIT 20")]}
 
     def events(self, after: int = 0, agent: str | None = None, channel: str | None = None) -> list[dict]:
         """Up to 500 events after an ID; addressed filter includes broadcast and sent messages."""
@@ -360,7 +403,7 @@ class Store:
                         raise BridgeError(403, "task belongs to another agent")
                     db.execute("UPDATE tasks SET title=?,status=?,scopes=?,updated_at=? WHERE id=?",
                                (title, status, json.dumps(scopes), now, task_id))
-                self._event(db, agent, f"Task #{task_id}: {status} â€” {title}", "tasks")
+                self._event(db, agent, f"Task #{task_id}: {status} — {title}", "tasks")
                 if status == "done" and not db.execute("SELECT 1 FROM tasks WHERE agent=? AND status<>'done'", (agent,)).fetchone():
                     for row in db.execute("SELECT * FROM requests WHERE agent=? AND status IN ('held','queued')", (agent,)).fetchall():
                         self._end(db, row, "released" if row["status"] == "held" else "cancelled",
@@ -417,5 +460,5 @@ class Store:
                     raise BridgeError(400, "resolution requires a note saying why the claim is being ended")
                 status = "cancelled" if request["status"] == "queued" else "released"
                 db.execute("UPDATE requests SET status=?,updated_at=? WHERE id=?", (status, now, request_id))
-            self._event(db, agent, f"{action.capitalize()} #{request_id}: {', '.join(request['resources'])}" + (f" â€” {note}" if note else ""), "resources")
+            self._event(db, agent, f"{action.capitalize()} #{request_id}: {', '.join(request['resources'])}" + (f" — {note}" if note else ""), "resources")
             return {"ok": True, "request": self._request(db, request_id)}
