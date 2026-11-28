@@ -18,6 +18,7 @@ from typing import Annotated, Literal
 
 from bridge import ROOT, STATE_DIR
 from store import Store
+from project_settings import PROJECT_NAME
 from studio_client import MAIN_PLACE, connect
 from workflows import Plan, Workflow
 
@@ -27,7 +28,7 @@ Agent = Annotated[str, Field(pattern=r"^(?:gpt|claude)-[a-z0-9_.-]{1,74}$")]
 
 def create_server(work):
     mcp = FastMCP(
-        "Agent Bridge",
+        f"{PROJECT_NAME} Agent Bridge",
         instructions=(
             "Begin with your unique agent ID. Use open_private_test without a Studio turn. "
             "Prepare and verify changes privately, then request a cloud turn, integrate, release, "
@@ -72,6 +73,8 @@ def create_server(work):
     @mcp.tool()
     async def request_cloud_turn(agent: Agent, plan: Plan, wait_seconds: Wait = 0) -> dict:
         """Privately verify the desired objects and behavior, freeze this plan, then join the existing FIFO."""
+        if MAIN_PLACE is None:
+            raise ValueError("Set place_id in the game checkout's agent-bridge.json before queueing a cloud change")
         async with connect() as studio:
             result = await work.queue(agent, plan, studio, wait_seconds)
         return {"target_place": MAIN_PLACE, **result}

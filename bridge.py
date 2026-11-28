@@ -12,10 +12,10 @@ import threading
 import time
 from urllib.parse import urlencode
 
+from project_settings import ROOT
 from store import BridgeError, Store
 
 
-ROOT = Path.cwd().resolve()
 STATE_DIR = ROOT / ".tmp" / "agent-bridge"
 PORT = 47322
 

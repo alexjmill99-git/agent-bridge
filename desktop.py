@@ -10,6 +10,8 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 
+from project_settings import PROJECT_NAME
+
 BG = "#101620"
 PANEL = "#182231"
 SURFACE = "#202d40"
@@ -23,7 +25,7 @@ class BridgeWindow:
     def __init__(self, store, state_dir: Path, port: int):
         self.store, self.state_dir, self.port = store, state_dir, port
         self.root = tk.Tk()
-        self.root.title("Agent Bridge | My Game")
+        self.root.title(f"Agent Bridge | {PROJECT_NAME}")
         width = max(1080, min(1420, self.root.winfo_screenwidth() - 80))
         height = max(700, min(880, self.root.winfo_screenheight() - 100))
         self.root.geometry(f"{width}x{height}")
@@ -155,7 +157,7 @@ class BridgeWindow:
         compose.pack(fill="x", padx=12, pady=12)
         compose_top = tk.Frame(compose, bg=SURFACE)
         compose_top.pack(fill="x", padx=10, pady=(10, 4))
-        self._label(compose_top, "You →", color=MUTED, side="left", padx=(0, 6))
+        self._label(compose_top, "You â†’", color=MUTED, side="left", padx=(0, 6))
         self.recipients = ttk.Combobox(compose_top, textvariable=self.recipient, values=("all",), width=18)
         self.recipients.pack(side="left")
         ttk.Combobox(compose_top, textvariable=self.send_channel, values=("general", "studio", "files"), width=11).pack(side="right")
@@ -187,14 +189,14 @@ class BridgeWindow:
         ttk.Button(controls, text="Claim my turn", command=lambda: self._request_action("acquire")).pack(side="left", expand=True, fill="x", padx=(0, 3))
         ttk.Button(controls, text="Release mine", command=lambda: self._request_action("release")).pack(side="left", expand=True, fill="x", padx=(3, 0))
         ttk.Button(right_actions, text="Request Studio for me", command=self._request_studio).pack(fill="x", padx=12, pady=3)
-        ttk.Button(right_actions, text="End a claim or queued request…", command=self._resolve).pack(fill="x", padx=12, pady=(3, 12))
+        ttk.Button(right_actions, text="End a claim or queued requestâ€¦", command=self._resolve).pack(fill="x", padx=12, pady=(3, 12))
         self._label(right_actions, "STUDIO TURN", bold=True, padx=14, pady=(10, 4), fill="x")
         self.studio_turn = self._text(right_actions, height=4, font=("Segoe UI", 10))
         self.studio_turn.pack(fill="x", padx=3, pady=(0, 8))
         footer = tk.Frame(self.root, bg=BG)
         footer.pack(side="bottom", fill="x", padx=24, pady=12, before=workspace)
         tk.Label(footer, textvariable=self.status, bg=BG, fg=MUTED, anchor="w").pack(side="left")
-        self._label(footer, "Closing minimizes  ·  History stays saved", size=9, color=MUTED, side="right")
+        self._label(footer, "Closing minimizes  Â·  History stays saved", size=9, color=MUTED, side="right")
 
     @staticmethod
     def _set_text(widget, value):
@@ -209,7 +211,7 @@ class BridgeWindow:
 
     def _action(self, action, payload, callback=None):
         def done(result):
-            self.status.set(f"Saved · {action} · {datetime.now():%H:%M:%S}")
+            self.status.set(f"Saved Â· {action} Â· {datetime.now():%H:%M:%S}")
             if callback:
                 callback(result)
         self._submit(lambda: self.store.dispatch(action, payload), done)
@@ -264,9 +266,9 @@ class BridgeWindow:
         requests = snapshot.get("requests", [])
         open_requests = [r for r in requests if r["status"] in ("queued", "held")]
         online = sum(1 for a in agents if a.get("online"))
-        self.summary.set(f"My Game   ·   {online} present   ·   {len(open_requests)} open requests   ·   saved locally")
+        self.summary.set(f"{PROJECT_NAME}   Â·   {online} present   Â·   {len(open_requests)} open requests   Â·   saved locally")
         self._sync_tree(self.agents, [(a["agent"], a["agent"], (a.get("provider", ""), a.get("status", "") if a.get("online") else "away")) for a in agents])
-        self._sync_tree(self.tasks, [(t["id"], f'{t["title"]} · {t["agent"]}', (t["status"],)) for t in snapshot.get("tasks", []) if t["status"] != "done"])
+        self._sync_tree(self.tasks, [(t["id"], f'{t["title"]} Â· {t["agent"]}', (t["status"],)) for t in snapshot.get("tasks", []) if t["status"] != "done"])
         def scope_label(request):
             scopes = request["resources"]
             files = sum(s.startswith("file:") for s in scopes)
@@ -296,13 +298,13 @@ class BridgeWindow:
             lines.append("Private tests: " + ", ".join(r["agent"] for r in private))
         for operation in snapshot.get("integrations", [])[:3]:
             receipt = json.loads(operation.get("receipt") or "{}")
-            version = f" · version {receipt['version']}" if receipt.get("version") else ""
+            version = f" Â· version {receipt['version']}" if receipt.get("version") else ""
             lines.append(f'#{operation["request_id"]} {operation["agent"]}: {operation["status"]}{version}')
         self._set_text(self.studio_turn, "\n".join(lines))
         if self.requests.selection():
             self._request_detail()
         if self.status.get().startswith("Connecting"):
-            self.status.set(f"Live on this computer · refreshes automatically · port {self.port}")
+            self.status.set(f"Live on this computer Â· refreshes automatically Â· port {self.port}")
 
     def _render_messages(self, force=False):
         messages = self.snapshot.get("messages", [])
@@ -324,9 +326,9 @@ class BridgeWindow:
             mid = message["id"]
             tag = f"message:{mid}"
             stamp = datetime.fromtimestamp(message.get("created_at", time.time())).strftime("%H:%M")
-            meta = f'#{mid}  {message.get("agent", "system")} → {message.get("to", "all")}   ·   {message.get("channel", "general")}   ·   {stamp}'
+            meta = f'#{mid}  {message.get("agent", "system")} â†’ {message.get("to", "all")}   Â·   {message.get("channel", "general")}   Â·   {stamp}'
             if message.get("reply_to"):
-                meta += f'   ↳ #{message["reply_to"]}'
+                meta += f'   â†³ #{message["reply_to"]}'
             self.feed.insert("end", meta + "\n", ("meta", tag))
             self.feed.insert("end", message.get("text", "") + "\n", ("system" if message.get("kind") == "system" else "body", tag))
             if message.get("kind") == "message":
@@ -342,7 +344,7 @@ class BridgeWindow:
         for tag in self.feed.tag_names(f"@{event.x},{event.y}"):
             if tag.startswith("message:"):
                 self.selected_reply = int(tag.split(":")[1])
-                self.reply_label.configure(text=f"Reply to #{self.selected_reply}  ·  Esc to clear")
+                self.reply_label.configure(text=f"Reply to #{self.selected_reply}  Â·  Esc to clear")
                 message = next((m for m in self.snapshot.get("messages", []) if m["id"] == self.selected_reply), None)
                 if message:
                     self.send_channel.set(message.get("channel", "general"))
@@ -388,7 +390,7 @@ class BridgeWindow:
         selected = self.tasks.selection()
         task = next((t for t in self.snapshot.get("tasks", []) if selected and str(t["id"]) == selected[0]), None)
         if task:
-            self._set_text(self.agent_info, f'{task["agent"]} · {task["status"]}\n{task["title"]}\n' + ", ".join(task.get("scopes", [])))
+            self._set_text(self.agent_info, f'{task["agent"]} Â· {task["status"]}\n{task["title"]}\n' + ", ".join(task.get("scopes", [])))
 
     def _selected_request(self):
         selected = self.requests.selection()
@@ -398,7 +400,7 @@ class BridgeWindow:
         request = self._selected_request()
         if not request:
             return
-        details = f'#{request["id"]} · {request["agent"]}\n{request["purpose"]}\n\n' + "\n".join(request["resources"])
+        details = f'#{request["id"]} Â· {request["agent"]}\n{request["purpose"]}\n\n' + "\n".join(request["resources"])
         if request.get("lease_until"):
             remaining = int(request["lease_until"] - time.time())
             policy = "fixed Studio turn" if "studio:control" in request["resources"] else "holder activity extends it"

@@ -9,7 +9,7 @@ import unittest
 try:
     from bridge_mcp import create_server
     from private_studio import snapshot_sources
-    from studio_client import MAIN_PLACE, authorize_target
+    from studio_client import authorize_target
     from workflows import Plan, Workflow
 except ModuleNotFoundError as error:
     if error.name not in {"filelock", "psutil", "mcp", "pydantic"}:
@@ -17,6 +17,9 @@ except ModuleNotFoundError as error:
     raise unittest.SkipTest("Run this suite using the bridge_mcp.py pinned dependencies") from error
 
 from store import Store, BridgeError
+from unittest.mock import patch
+
+MAIN_PLACE = 12345
 
 A = "claude-bridge-test"
 B = "gpt-bridge-test"
@@ -81,6 +84,9 @@ class StudioFixture:
 
 class WorkflowTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        configured = patch("studio_client.MAIN_PLACE", MAIN_PLACE)
+        configured.start()
+        self.addCleanup(configured.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)

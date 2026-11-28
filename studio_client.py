@@ -12,9 +12,8 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from project_settings import MAIN_PLACE
 from store import BridgeError
-
-MAIN_PLACE = 123456789
 
 
 def studio_install() -> Path:
@@ -68,6 +67,8 @@ class Studio:
         return result["studios"]
 
     async def cloud(self, studio_id=None, mode="Edit"):
+        if MAIN_PLACE is None:
+            raise BridgeError(409, "Set place_id in agent-bridge.json before running a cloud operation")
         matches = [
             s
             for s in await self.list()
@@ -157,7 +158,7 @@ async def authorize_target(work, studio, name, args, agent, request_id):
             if owner[0] != agent:
                 raise BridgeError(403, "Set bridge_agent to the registered owner of this private test")
         return
-    if target.get("placeId") != MAIN_PLACE:
+    if MAIN_PLACE is None or target.get("placeId") != MAIN_PLACE:
         raise BridgeError(409, "This checkout only integrates into its configured main cloud place")
     play_probe = target.get("mode") == "Play" and args.get("datamodel_type") in {"Client", "Server"}
     if name in {"save_place", "multi_edit", "subagent"} or (name == "execute_luau" and not play_probe):

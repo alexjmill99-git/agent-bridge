@@ -14,6 +14,7 @@ import unittest
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from project_settings import PROJECT_NAME
 from desktop import BridgeWindow  # noqa: E402
 from server import start_server  # noqa: E402
 from store import Store  # noqa: E402
@@ -65,7 +66,7 @@ class DesktopCase(unittest.TestCase):
             text = window.studio_turn.get("1.0", "end")
             self.assertIn("In use by capture", text)
             self.assertIn("Waiting: waiter", text)
-            self.assertIn("My Game", window.summary.get())
+            self.assertIn(PROJECT_NAME, window.summary.get())
         finally:
             window.pool.shutdown(wait=True)
             window.root.destroy()
