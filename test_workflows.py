@@ -248,6 +248,61 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("cancelled", self.work.release(B, b["id"], "Using private copy")["status"])
         self.assertEqual("released", self.work.release(A, a["id"], "Edit")["status"])
 
+    async def manual_pass(self):
+        rid = (await self.work.shared_pass(A, "Manual cloud integration", 0))["id"]
+        self.work.release(A, rid, f"Saved place {MAIN_PLACE} v425. Shop checked in Play.")
+        return rid
+
+    @patch("workflows.MAIN_PLACE", MAIN_PLACE)
+    async def test_manual_save_is_idempotent_scoped_and_requires_cleanup(self):
+        rid = await self.manual_pass()
+        for agent, place, version in [(B, MAIN_PLACE, 425), (A, 999, 425), (A, MAIN_PLACE, 42)]:
+            with self.assertRaises(BridgeError):
+                self.work.record_manual_save(agent, rid, place, version, "Checked history and shop")
+        server = create_server(self.work)
+        args = dict(agent=A, request_id=rid, place_id=MAIN_PLACE, saved_version=425,
+                    verification="Checked history and shop")
+        first = await server.call_tool("record_manual_cloud_save", args)
+        self.assertEqual(first, await server.call_tool("record_manual_cloud_save", args))
+        with self.assertRaisesRegex(BridgeError, "Close"):
+            self.work.finish(A)
+        self.work.private.update(A, state="closed")
+        self.assertTrue(self.work.finish(A)["done"])
+        self.assertEqual(1, self.work.report()["completed_with_save_and_cleanup"])
+        self.assertEqual(0, self.studio.save_calls)
+
+    @patch("workflows.MAIN_PLACE", MAIN_PLACE)
+    async def test_blocked_manual_save_repaired_from_original_handoff(self):
+        rid = await self.manual_pass()
+        self.work.private.update(A, state="closed")
+        self.work.finish(A, "blocked", "Could not record the manual save")
+        with self.assertRaisesRegex(BridgeError, "sole blocker"):
+            self.work.record_manual_save(B, rid, MAIN_PLACE, 425, "Checked original save receipt")
+        receipt = self.work.record_manual_save(
+            B, rid, MAIN_PLACE, 425, "Checked original save receipt", complete_blocked=True
+        )
+        self.assertEqual((A, B, "manual"), (receipt["owner"], receipt["confirmed_by"], receipt["method"]))
+        self.assertEqual("done", self.work.finish(A)["outcome"])
+        self.assertEqual(0, self.work.report()["first_pass_attempted"])
+        self.assertEqual(0, self.work.report()["integration_wait"]["acquired"])
+
+    async def test_cleanup_already_closed_works_offline(self):
+        self.work.private.update(A, state="closed")
+        with patch("bridge_mcp.connect", side_effect=AssertionError("Should not start Studio")):
+            result = await create_server(self.work).call_tool("close_private_test", {"agent": A})
+        self.assertEqual({"closed": True}, json.loads(result[0].text))
+
+    @patch("workflows.MAIN_PLACE", MAIN_PLACE)
+    async def test_manual_save_cannot_replace_automatic_integration_or_missing_evidence(self):
+        rid = (await self.queue(A))["id"]
+        self.work.release(A, rid, f"Observed place {MAIN_PLACE} v425")
+        with self.assertRaisesRegex(BridgeError, "different integration"):
+            self.work.record_manual_save(A, rid, MAIN_PLACE, 425, "Read version")
+        rid = (await self.work.shared_pass(A, "Inspect Studio", 0))["id"]
+        self.work.release(A, rid, "Back in Edit")
+        with self.assertRaisesRegex(BridgeError, "handoff"):
+            self.work.record_manual_save(A, rid, MAIN_PLACE, 425, "Read version")
+
     async def test_source_file_is_frozen_before_integrating(self):
         module = self.root / "Shop.luau"
         module.write_text("tested", encoding="utf-8")

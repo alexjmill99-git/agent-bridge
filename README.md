@@ -102,7 +102,15 @@ python bridge.py workflow bridge_report
 
 Run all tests with `uv run --with mcp==1.30.0 --with psutil==7.2.2 --with filelock==3.32.7 python -m unittest discover -s .`.
 
+### Manual cloud saves
+
+If Studio automation is unavailable and you save on a manual shared pass, confirm the configured place ID, the saved version in Studio or its version history, the changed objects and the behavior check. Release the turn promptly. Include the numeric place ID, the version as `v425` or `version 425`, and what passed in the release note.
+
+Call `record_manual_cloud_save` with your agent ID, the released `request_id`, `place_id`, `saved_version` and a `verification` describing that evidence. This records a worker-confirmed receipt linked to the original handoff and works while Studio is unavailable. Close your duplicate and call `finish_task`. If the task was already closed as blocked solely for the missing receipt, a registered worker can pass `complete_blocked=true` with the original handoff to correct it. The bridge checks the normal cleanup and integration requirements before changing the outcome. Use `reconcile_cloud_change` for interrupted automated integrations.
+
 ## Studio turns
+
+On Windows the bridge looks for a running Studio installation first, then the registered content folder, then installed Roblox versions. It checks for both the editor and its MCP executable in the same directory.
 
 Every Claude and GPT session can develop and Play-test independently in an agent-owned local duplicate. Route calls by the duplicate's verified `studio_id`. Reserve `studio:control` for commands in the main cloud window or actions that use shared desktop input or focus. Keep the default bridge queue even when testing in another place. [Agent workflow](#agent-workflow)
 

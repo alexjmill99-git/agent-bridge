@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from filelock import FileLock
 
 from private_studio import PrivateStudios
+from project_settings import MAIN_PLACE
 from store import BridgeError, _identity, _text
 
 
@@ -537,62 +538,152 @@ class Workflow:
             self.store._event(db, agent, f"Reconciled operation #{operation}: {observation}", "studio")
         return {"targets": result, "saved_version": saved_version, "observation": observation}
 
+    def record_manual_save(self, agent, rid, place_id, version, verification, complete_blocked=False):
+        """Attach the original Studio pass handoff to a manually confirmed save, without using Studio."""
+        verification = _text(verification, "save and behavior verification", 1000)
+        if place_id != MAIN_PLACE or MAIN_PLACE is None or version <= 0:
+            raise BridgeError(400, "Specify the configured main place and its positive saved version")
+        with self.store._transaction(agent) as db:
+            request = self.store._request(db, rid)
+            owner = request["agent"]
+            task = db.execute(
+                "SELECT w.*,a.status FROM workflow_tasks w JOIN agents a USING(agent) WHERE agent=?",
+                (owner,),
+            ).fetchone()
+            if not task or not task["game_change"] or request["resources"] != ["studio:control"]:
+                raise BridgeError(409, "Expected a dedicated Studio pass for a registered game change")
+            previous = db.execute(
+                "SELECT stage,receipt FROM integrations WHERE request_id=?", (rid,)
+            ).fetchone()
+            if previous:
+                if previous["stage"] == "manual":
+                    receipt = json.loads(previous["receipt"])
+                    if receipt["version"] == version and receipt["place_id"] == place_id:
+                        return receipt
+                raise BridgeError(409, "This request already has a different integration record")
+            blocked = task["finished"] is not None and task["status"] == "blocked"
+            if task["finished"] is not None and not blocked:
+                raise BridgeError(409, "This task is already closed")
+            if blocked and not complete_blocked:
+                raise BridgeError(
+                    409, "Confirm the missing receipt was the sole blocker with complete_blocked"
+                )
+            if owner != agent and not blocked:
+                raise BridgeError(403, "Only the owner may record a manual save for an active task")
+            if (
+                owner != agent
+                and not db.execute(
+                    "SELECT 1 FROM workflow_tasks WHERE agent=? AND finished IS NULL", (agent,)
+                ).fetchone()
+            ):
+                raise BridgeError(403, "Begin your own task before reconciling a blocked worker's handoff")
+            handoff = db.execute(
+                """SELECT id,text FROM messages WHERE agent=? AND kind='system' AND channel='resources'
+                   AND text LIKE ? ORDER BY id LIMIT 1""",
+                (owner, f"Release #{rid}: studio:control %"),
+            ).fetchone()
+            if (
+                request["status"] != "released"
+                or not handoff
+                or not re.search(rf"\b{place_id}\b", handoff["text"])
+                or not re.search(rf"\b(?:v|version\s+){version}\b", handoff["text"], re.I)
+            ):
+                raise BridgeError(
+                    409,
+                    "Release the manual pass with the cloud place ID, version (e.g. v425) "
+                    "and the result of the behavior check in its handoff",
+                )
+            receipt = {
+                "method": "manual",
+                "place_id": place_id,
+                "version": version,
+                "request_id": rid,
+                "owner": owner,
+                "confirmed_by": agent,
+                "handoff_id": handoff["id"],
+                "handoff": handoff["text"],
+                "verification": verification,
+            }
+            now = time.time()
+            db.execute(
+                """INSERT INTO integrations(request_id,agent,plan,status,stage,receipt,created,updated)
+                   VALUES(?,?,'{}','saved','manual',?,?,?)""",
+                (rid, owner, json.dumps(receipt), now, now),
+            )
+            self.store._event(
+                db,
+                agent,
+                f"Recorded manual save v{version} for {owner}, turn #{rid}, from handoff #{handoff['id']}",
+                "studio",
+            )
+            if blocked:
+                db.execute("UPDATE workflow_tasks SET finished=NULL WHERE agent=?", (owner,))
+                self._finish(db, owner, "done", f"Manual save v{version} reconciled by {agent}")
+            return receipt
+
     def finish(self, agent, outcome="done", note=""):
         if outcome not in {"done", "blocked", "cancelled"}:
             raise BridgeError(400, "Unknown task outcome")
         if outcome != "done":
             note = _text(note, "reason for ending the task", 1000)
         with self.store._transaction(agent) as db:
-            row = db.execute("SELECT * FROM workflow_tasks WHERE agent=?", (agent,)).fetchone()
-            if not row:
-                raise BridgeError(404, "Unknown task")
-            if row["finished"]:
-                final = db.execute("SELECT status FROM agents WHERE agent=?", (agent,)).fetchone()[0]
-                return {"done": final == "done", "outcome": final}
-            if db.execute(
-                "SELECT 1 FROM private_sessions WHERE agent=? AND state<>'closed'", (agent,)
-            ).fetchone():
-                raise BridgeError(409, "Close your private test before finishing")
-            if db.execute(
-                "SELECT 1 FROM integrations WHERE agent=? AND status IN ('running','uncertain')", (agent,)
-            ).fetchone():
-                raise BridgeError(409, "Resolve the pending cloud operation")
-            if (
-                outcome == "done"
-                and row["game_change"]
-                and not db.execute(
-                    "SELECT 1 FROM integrations WHERE agent=? AND status='saved'", (agent,)
-                ).fetchone()
-            ):
-                raise BridgeError(409, "A verified cloud save is required for a completed game change")
-            latest = db.execute(
-                """SELECT i.status FROM integrations i JOIN requests r ON r.id=i.request_id
-                                   WHERE i.agent=? AND r.status<>'cancelled' ORDER BY i.request_id DESC LIMIT 1""",
+            return self._finish(db, agent, outcome, note)
+
+    def _finish(self, db, agent, outcome, note):
+        row = db.execute("SELECT * FROM workflow_tasks WHERE agent=?", (agent,)).fetchone()
+        if not row:
+            raise BridgeError(404, "Unknown task")
+        if row["finished"]:
+            final = db.execute("SELECT status FROM agents WHERE agent=?", (agent,)).fetchone()[0]
+            return {"done": final == "done", "outcome": final}
+        if db.execute(
+            "SELECT 1 FROM private_sessions WHERE agent=? AND state<>'closed'", (agent,)
+        ).fetchone():
+            raise BridgeError(409, "Close your private test before finishing")
+        if db.execute(
+            "SELECT 1 FROM integrations WHERE agent=? AND status IN ('running','uncertain')", (agent,)
+        ).fetchone():
+            raise BridgeError(409, "Resolve the pending cloud operation")
+        if (
+            outcome == "done"
+            and row["game_change"]
+            and not db.execute(
+                "SELECT 1 FROM integrations WHERE agent=? AND status='saved'", (agent,)
+            ).fetchone()
+        ):
+            raise BridgeError(
+                409,
+                "A verified cloud save is required. For a manual pass with a confirmed "
+                "save, use record_manual_cloud_save with the original release handoff.",
+            )
+        latest = db.execute(
+            """SELECT i.status FROM integrations i JOIN requests r ON r.id=i.request_id
+                               WHERE i.agent=? AND r.status<>'cancelled' ORDER BY i.request_id DESC LIMIT 1""",
+            (agent,),
+        ).fetchone()
+        if outcome == "done" and latest and latest[0] != "saved":
+            raise BridgeError(409, "The latest integration still needs a verified cloud save")
+        if (
+            outcome == "done"
+            and db.execute(
+                """SELECT 1 FROM integrations i JOIN requests r ON r.id=i.request_id
+                         WHERE i.agent=? AND i.status<>'saved' AND r.status IN ('held','queued')""",
                 (agent,),
             ).fetchone()
-            if outcome == "done" and latest and latest[0] != "saved":
-                raise BridgeError(409, "The latest integration still needs a verified cloud save")
-            if (
-                outcome == "done"
-                and db.execute(
-                    """SELECT 1 FROM integrations i JOIN requests r ON r.id=i.request_id
-                             WHERE i.agent=? AND i.status<>'saved' AND r.status IN ('held','queued')""",
-                    (agent,),
-                ).fetchone()
-            ):
-                raise BridgeError(409, "Finish or withdraw the other queued integration first")
-            db.execute(
-                "UPDATE workflow_tasks SET finished=coalesce(finished,?) WHERE agent=?",
-                (time.time(), agent),
+        ):
+            raise BridgeError(409, "Finish or withdraw the other queued integration first")
+        db.execute(
+            "UPDATE workflow_tasks SET finished=coalesce(finished,?) WHERE agent=?",
+            (time.time(), agent),
+        )
+        db.execute("UPDATE agents SET status=? WHERE agent=?", (outcome, agent))
+        for claim in db.execute(
+            "SELECT * FROM requests WHERE agent=? AND status IN ('held','queued')", (agent,)
+        ).fetchall():
+            self.store._end(
+                db, claim, "released" if claim["status"] == "held" else "cancelled", "task " + outcome
             )
-            db.execute("UPDATE agents SET status=? WHERE agent=?", (outcome, agent))
-            for claim in db.execute(
-                "SELECT * FROM requests WHERE agent=? AND status IN ('held','queued')", (agent,)
-            ).fetchall():
-                self.store._end(
-                    db, claim, "released" if claim["status"] == "held" else "cancelled", "task " + outcome
-                )
-            self.store._event(db, agent, "Task " + outcome + (" — " + note if note else ""), "agents")
+        self.store._event(db, agent, "Task " + outcome + (" — " + note if note else ""), "agents")
         return {"done": outcome == "done", "outcome": outcome}
 
     def report(self, hours=24):
@@ -641,7 +732,7 @@ class Workflow:
         return {
             "hours": hours,
             "shared_wait": waits(requests),
-            "integration_wait": waits([r for r in requests if r["id"] in plans]),
+            "integration_wait": waits([r for r in requests if r["id"] in plans and plans[r["id"]]["stage"] != "manual"]),
             "private_launch_queue_requests_by_purpose": sum(
                 bool(re.search(r"\bopen\b.*\b(duplicate|private copy)\b", r["purpose"], re.I))
                 for r in requests

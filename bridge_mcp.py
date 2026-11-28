@@ -67,6 +67,10 @@ def create_server(work):
     async def close_private_test(agent: Agent) -> dict:
         """Stop your private Play, discard and verify closure of your owned window and Rojo server."""
         work.require_task(agent)
+        with work.private.lock(agent):
+            record = work.private.record(agent)
+            if not record or record["state"] == "closed":
+                return {"closed": True}
         async with connect() as studio:
             return await work.private.finish(agent, studio)
 
@@ -99,6 +103,25 @@ def create_server(work):
     def release_cloud_turn(agent: Agent, request_id: int, note: str) -> dict:
         """Release a held cloud turn or cancel a queued one, preserving file claims and the handoff note."""
         return work.release(agent, request_id, note)
+
+    @mcp.tool()
+    def record_manual_cloud_save(
+        agent: Agent,
+        request_id: int,
+        place_id: int,
+        saved_version: Annotated[int, Field(gt=0)],
+        verification: str,
+        complete_blocked: bool = False,
+    ) -> dict:
+        """Attach an observed manual cloud save and behavior check to the original release handoff.
+
+        Use the released pass ID. Its note must include the main place ID and v<number>.
+        Set complete_blocked only if the missing receipt was the sole outstanding issue.
+        Recording this receipt works offline and never repeats the save.
+        """
+        return work.record_manual_save(
+            agent, request_id, place_id, saved_version, verification, complete_blocked
+        )
 
     @mcp.tool()
     async def reconcile_cloud_change(
