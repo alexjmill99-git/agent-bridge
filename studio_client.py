@@ -109,3 +109,113 @@ class Studio:
                     raise BridgeError(409, str(value.get("value", "Studio check failed"))[:1400])
                 return value.get("value")
         raise BridgeError(502, f"Studio did not confirm the check: {str(raw)[:500]}")
+
+
+READ_ONLY = frozenset(
+    {
+        "list_roblox_studios",
+        "get_studio_state",
+        "list_roblox_skills",
+        "get_roblox_skill",
+        "get_console_output",
+        "inspect_instance",
+        "script_grep",
+        "script_read",
+        "script_search",
+        "list_plugin_actions",
+        "search_game_tree",
+        "http_get",
+        "search_asset",
+    }
+)
+
+
+async def authorize_target(work, studio, name, args, agent, request_id):
+    if name in READ_ONLY:
+        return
+    sid = args.get("studio_id")
+    targets = [s for s in await studio.list() if s["id"] == sid]
+    if len(targets) != 1:
+        raise BridgeError(409, "Rediscover the intended Studio before sending this command")
+    target = targets[0]
+    if target.get("persistedToCloud") is False:
+        with work.store._transaction() as db:
+            filename = Path(target.get("file", "")).name.casefold()
+            owner = next(
+                (
+                    r
+                    for r in db.execute(
+                        "SELECT agent,studio_id,file FROM private_sessions WHERE state<>'closed'"
+                    )
+                    if r["studio_id"] == sid or Path(r["file"]).name.casefold() == filename
+                ),
+                None,
+            )
+        if owner:
+            if name == "save_place":
+                raise BridgeError(409, "This is a disposable test. Save through cloud integration.")
+            if owner[0] != agent:
+                raise BridgeError(403, "Set bridge_agent to the registered owner of this private test")
+        return
+    if target.get("placeId") != MAIN_PLACE:
+        raise BridgeError(409, "This checkout only integrates into its configured main cloud place")
+    play_probe = target.get("mode") == "Play" and args.get("datamodel_type") in {"Client", "Server"}
+    if name in {"save_place", "multi_edit", "subagent"} or (name == "execute_luau" and not play_probe):
+        raise BridgeError(
+            409,
+            "Use AgentBridge request_cloud_turn and integrate_cloud_change for main-place code and saves",
+        )
+    with work.store._transaction() as db:
+        work.held(db, agent, request_id)
+        if db.execute("SELECT 1 FROM integrations WHERE status IN ('running','uncertain')").fetchone():
+            raise BridgeError(409, "The cloud integration must finish or be reconciled first")
+    return True
+
+
+async def run_proxy(work):
+    """Keep Roblox tool names and media intact; guard the configured project's cloud entry point."""
+    from mcp.server import Server
+    from mcp.server.stdio import stdio_server
+    from mcp.types import CallToolResult, TextContent
+
+    proxy = Server("Roblox_Studio")
+    async with connect() as studio:
+
+        @proxy.list_tools()
+        async def list_tools():
+            native = (await studio.session.list_tools()).tools
+            for tool in native:
+                if tool.name not in READ_ONLY:
+                    props = tool.inputSchema.setdefault("properties", {})
+                    props["bridge_agent"] = {
+                        "type": "string",
+                        "description": "Your Agent Bridge worker ID for an owned private test or shared turn.",
+                    }
+                    props["bridge_request"] = {
+                        "type": "integer",
+                        "description": "Held shared Studio request ID for main-place commands.",
+                    }
+            return native
+
+        @proxy.call_tool()
+        async def invoke(name, arguments):
+            args = dict(arguments)
+            agent = args.pop("bridge_agent", None)
+            rid = args.pop("bridge_request", None)
+            try:
+                shared = await authorize_target(work, studio, name, args, agent, rid)
+                if shared:
+                    with work.cloud_lock():
+                        with work.store._transaction() as db:
+                            work.held(db, agent, rid)
+                            if db.execute(
+                                "SELECT 1 FROM integrations WHERE status IN ('running','uncertain')"
+                            ).fetchone():
+                                raise BridgeError(409, "Cloud operation awaits reconciliation")
+                        return await studio.session.call_tool(name, args)
+            except (BridgeError, TimeoutError) as exc:
+                return CallToolResult(isError=True, content=[TextContent(type="text", text=str(exc))])
+            return await studio.session.call_tool(name, args)
+
+        async with stdio_server() as (reader, writer):
+            await proxy.run(reader, writer, proxy.create_initialization_options())

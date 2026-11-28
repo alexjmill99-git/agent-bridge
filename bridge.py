@@ -5,6 +5,7 @@ import http.client
 import json
 from pathlib import Path
 import socket
+import subprocess
 import sqlite3
 import sys
 import threading
@@ -89,6 +90,9 @@ def parser():
     status = sub.add_parser("status", help="Show open claims, active agents, open tasks and recent messages")
     status.add_argument("--full", action="store_true", help="Include all claims, agents, tasks and up to 300 recent messages")
     status.add_argument("--hours", type=float, default=24, help="Activity window for the brief status view")
+    flow = sub.add_parser("workflow", help="Run the same typed workflows as the AgentBridge MCP")
+    flow.add_argument("tool", help="For example begin_task, open_private_test, request_cloud_turn or bridge_report")
+    flow.add_argument("--input", type=Path, help="UTF-8 JSON arguments (defaults to an empty object)")
     for name in ("register", "heartbeat", "send", "inbox", "ack", "task", "request", "acquire", "renew", "release", "cancel", "resolve"):
         command = sub.add_parser(name)
         command.add_argument("--agent", required=True, help="Unique session ID for this work item")
@@ -194,6 +198,18 @@ def main(argv=None):
     state_dir = options.pop("state_dir")
     port = options.pop("port")
     transport = options.pop("transport")
+    if command == "workflow":
+        if transport != "local":
+            print("Studio workflows use the local checkout's shared database.", file=sys.stderr)
+            return 1
+        try:
+            body = options["input"].read_text(encoding="utf-8-sig") if options["input"] else "{}"
+            return subprocess.run(["uv", "run", "--script", str(Path(__file__).with_name("bridge_mcp.py")),
+                                   "--state-dir", str(state_dir), "--call", options["tool"]],
+                                  input=body, encoding="utf-8").returncode
+        except OSError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
     if command == "launch":
         try:
             launch(port, state_dir, options["headless"])
