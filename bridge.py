@@ -12,8 +12,8 @@ import threading
 import time
 from urllib.parse import urlencode
 
-from project_settings import ROOT
-from store import BridgeError, Store
+from agent_bridge.project_settings import ROOT
+from agent_bridge.store import BridgeError, Store
 
 
 STATE_DIR = ROOT / ".tmp" / "agent-bridge"
@@ -156,7 +156,7 @@ def restore_window(port, state_dir):
 
 def launch(port, state_dir, headless=False):
     """Open the owner's window; a second launch raises the open one."""
-    from server import start_server
+    from agent_bridge.server import start_server
     if not 0 <= port <= 65535:
         raise BridgeError(400, "The loopback service port must be from 0 to 65535")
     # On Windows a reuse-address listener can admit a second bind. Detect an
@@ -185,7 +185,7 @@ def launch(port, state_dir, headless=False):
             while worker.is_alive():
                 worker.join(0.5)
         else:
-            from desktop import BridgeWindow
+            from agent_bridge.desktop import BridgeWindow
             BridgeWindow(store, state_dir, port).run()
     finally:
         server.shutdown()

@@ -16,9 +16,9 @@ import time
 from filelock import FileLock
 import psutil
 
-from project_settings import SCRATCH
-from store import BridgeError, _identity
-from studio_client import studio_install
+from .project_settings import SCRATCH
+from .store import BridgeError, _identity
+from .studio_client import studio_install
 
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 

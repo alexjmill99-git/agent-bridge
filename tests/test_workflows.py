@@ -8,15 +8,15 @@ import unittest
 
 try:
     from bridge_mcp import create_server
-    from private_studio import snapshot_sources
-    from studio_client import authorize_target
-    from workflows import Plan, Workflow
+    from agent_bridge.private_studio import snapshot_sources
+    from agent_bridge.studio_client import authorize_target
+    from agent_bridge.workflows import Plan, Workflow
 except ModuleNotFoundError as error:
     if error.name not in {"filelock", "psutil", "mcp", "pydantic"}:
         raise
     raise unittest.SkipTest("Run this suite using the bridge_mcp.py pinned dependencies") from error
 
-from store import Store, BridgeError
+from agent_bridge.store import Store, BridgeError
 from unittest.mock import patch
 
 MAIN_PLACE = 12345
@@ -84,7 +84,7 @@ class StudioFixture:
 
 class WorkflowTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        configured = patch("studio_client.MAIN_PLACE", MAIN_PLACE)
+        configured = patch("agent_bridge.studio_client.MAIN_PLACE", MAIN_PLACE)
         configured.start()
         self.addCleanup(configured.stop)
         temp = tempfile.TemporaryDirectory()
@@ -253,7 +253,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.work.release(A, rid, f"Saved place {MAIN_PLACE} v425. Shop checked in Play.")
         return rid
 
-    @patch("workflows.MAIN_PLACE", MAIN_PLACE)
+    @patch("agent_bridge.workflows.MAIN_PLACE", MAIN_PLACE)
     async def test_manual_save_is_idempotent_scoped_and_requires_cleanup(self):
         rid = await self.manual_pass()
         for agent, place, version in [(B, MAIN_PLACE, 425), (A, 999, 425), (A, MAIN_PLACE, 42)]:
@@ -271,7 +271,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, self.work.report()["completed_with_save_and_cleanup"])
         self.assertEqual(0, self.studio.save_calls)
 
-    @patch("workflows.MAIN_PLACE", MAIN_PLACE)
+    @patch("agent_bridge.workflows.MAIN_PLACE", MAIN_PLACE)
     async def test_blocked_manual_save_repaired_from_original_handoff(self):
         rid = await self.manual_pass()
         self.work.private.update(A, state="closed")
@@ -292,7 +292,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
             result = await create_server(self.work).call_tool("close_private_test", {"agent": A})
         self.assertEqual({"closed": True}, json.loads(result[0].text))
 
-    @patch("workflows.MAIN_PLACE", MAIN_PLACE)
+    @patch("agent_bridge.workflows.MAIN_PLACE", MAIN_PLACE)
     async def test_manual_save_cannot_replace_automatic_integration_or_missing_evidence(self):
         rid = (await self.queue(A))["id"]
         self.work.release(A, rid, f"Observed place {MAIN_PLACE} v425")

@@ -13,8 +13,8 @@ import psutil
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from project_settings import MAIN_PLACE
-from store import BridgeError
+from .project_settings import MAIN_PLACE
+from .store import BridgeError
 
 
 def _registered_install():

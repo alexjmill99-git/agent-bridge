@@ -11,10 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-try:
-    from .store import BridgeError, Store
-except ImportError:  # run as a script from tools/agent_bridge
-    from store import BridgeError, Store
+from .store import BridgeError, Store
 
 
 def _token(path: Path) -> str:

@@ -7,13 +7,13 @@ import unittest
 from unittest.mock import Mock, patch
 
 try:
-    from studio_client import studio_install
+    from agent_bridge.studio_client import studio_install
 except ModuleNotFoundError as error:
     if error.name not in {"psutil", "mcp", "pydantic"}:
         raise
     raise unittest.SkipTest("Run using the bridge_mcp.py pinned dependencies") from error
 
-from store import BridgeError
+from agent_bridge.store import BridgeError
 
 
 class StudioInstallTests(unittest.TestCase):
@@ -28,9 +28,9 @@ class StudioInstallTests(unittest.TestCase):
                 {name: temp.name for name in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)")},
             )
         )
-        self.processes = self.enterContext(patch("studio_client.psutil.process_iter", return_value=[]))
+        self.processes = self.enterContext(patch("agent_bridge.studio_client.psutil.process_iter", return_value=[]))
         self.registered = self.enterContext(
-            patch("studio_client._registered_install", return_value=self.versions / "version-removed")
+            patch("agent_bridge.studio_client._registered_install", return_value=self.versions / "version-removed")
         )
 
     def install(self, name, mcp=True):

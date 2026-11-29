@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 try {
-    $bridgeRoot = $PSScriptRoot
-    $bridgeScript = Join-Path $PSScriptRoot 'bridge.py'
+    $bridgeRoot = Split-Path -Parent $PSScriptRoot
+    $bridgeScript = Join-Path $bridgeRoot 'bridge.py'
     $bridgePython = (Get-Command python.exe -ErrorAction Stop).Source
     $bridgePythonWindowless = Join-Path (Split-Path -Parent $bridgePython) 'pythonw.exe'
     if (-not (Test-Path -LiteralPath $bridgePythonWindowless)) {

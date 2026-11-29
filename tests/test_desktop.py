@@ -1,23 +1,21 @@
 """Desktop window, HTTP service and owner-claim checks with disposable state.
 
-Run: python -m unittest discover -s . -p test_desktop.py
+Run: python -m unittest tests.test_desktop
 Needs a Tk display; the test window is withdrawn at once and destroyed afterwards.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import unittest
 import urllib.request
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from project_settings import PROJECT_NAME
-from desktop import BridgeWindow  # noqa: E402
-from server import start_server  # noqa: E402
-from store import Store  # noqa: E402
+from agent_bridge.project_settings import PROJECT_NAME
+from agent_bridge.desktop import BridgeWindow
+from agent_bridge.server import start_server
+from agent_bridge.store import Store
 
 
 class DesktopCase(unittest.TestCase):

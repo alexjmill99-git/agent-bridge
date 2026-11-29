@@ -15,9 +15,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from filelock import FileLock
 
-from private_studio import PrivateStudios
-from project_settings import MAIN_PLACE
-from store import BridgeError, _identity, _text
+from .private_studio import PrivateStudios
+from .project_settings import MAIN_PLACE
+from .store import BridgeError, _identity, _text
 
 
 class FileText(BaseModel):

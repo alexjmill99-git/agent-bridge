@@ -17,10 +17,10 @@ from pydantic import Field
 from typing import Annotated, Literal
 
 from bridge import ROOT, STATE_DIR
-from store import Store
-from project_settings import PROJECT_NAME
-from studio_client import MAIN_PLACE, connect
-from workflows import Plan, Workflow
+from agent_bridge.store import Store
+from agent_bridge.project_settings import PROJECT_NAME
+from agent_bridge.studio_client import MAIN_PLACE, connect
+from agent_bridge.workflows import Plan, Workflow
 
 Wait = Annotated[int, Field(ge=0, le=60)]
 Agent = Annotated[str, Field(pattern=r"^(?:gpt|claude)-[a-z0-9_.-]{1,74}$")]
@@ -160,7 +160,7 @@ def main():
     opts = args.parse_args()
     work = Workflow(Store(opts.state_dir / "bridge.sqlite3", project_root=ROOT))
     if opts.studio_proxy:
-        from studio_client import run_proxy
+        from agent_bridge.studio_client import run_proxy
 
         asyncio.run(run_proxy(work))
         return

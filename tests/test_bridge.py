@@ -13,7 +13,7 @@ import threading
 import time
 import unittest
 
-from store import BridgeError, Store
+from agent_bridge.store import BridgeError, Store
 
 
 class StoreCase(unittest.TestCase):
@@ -63,7 +63,7 @@ class StoreCase(unittest.TestCase):
 
 class CliTests(StoreCase):
     def test_cli_creates_state_and_reserves_studio_across_processes(self):
-        script = Path(__file__).resolve().with_name("bridge.py")
+        script = Path(__file__).resolve().parents[1] / "bridge.py"
         state_dir = self.project / "state"
 
         def run(*arguments):

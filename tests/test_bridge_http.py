@@ -9,8 +9,8 @@ import threading
 import unittest
 
 from bridge import ROOT, main
-from server import start_server
-from store import Store
+from agent_bridge.server import start_server
+from agent_bridge.store import Store
 
 
 class HttpCliCase(unittest.TestCase):

@@ -10,7 +10,7 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 
-from project_settings import PROJECT_NAME
+from .project_settings import PROJECT_NAME
 
 BG = "#101620"
 PANEL = "#182231"

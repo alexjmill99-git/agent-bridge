@@ -9,7 +9,7 @@ def project_root():
     configured = os.environ.get("AGENT_BRIDGE_PROJECT_ROOT")
     if configured:
         return Path(configured).expanduser().resolve(strict=True)
-    installed = Path(__file__).resolve().parent
+    installed = Path(__file__).resolve().parent.parent  # the tool's checkout, above this package
     if installed.name == "agent_bridge" and installed.parent.name == "tools":
         return installed.parent.parent
     return Path.cwd().resolve()
