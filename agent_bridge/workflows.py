@@ -86,6 +86,30 @@ def literal(value):
     return 'game:GetService("HttpService"):JSONDecode([' + level + "[" + data + "]" + level + "])"
 
 
+def save_note(agent, rid, title):
+    """Version note made of words only. Roblox's text filter rejected most notes that carried
+    digit runs (agent dates, request ids, species codes), so digits are dropped and the request
+    id is written as letters, one per digit (0=a ... 9=j): request 606 reads "ref gag"."""
+    ref = "".join(chr(ord("a") + int(d)) for d in str(rid))
+    words = re.sub(r"\d+", " ", f"{agent} {title}")
+    words = re.sub(r"[^A-Za-z ,:'()-]+", " ", words)
+    return re.sub(r"\s+", " ", f"{words} ref {ref}").strip()[:200]
+
+
+def save_receipt(raw):
+    """save_place returns a dict, or text such as "Saved: <message> {json}" when the note fails."""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and "{" in raw:
+        try:
+            value = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+        except ValueError:
+            return None
+        return value if isinstance(value, dict) else None
+    return None
+
+
+
 def target_check(plan, action):
     """Resolve unambiguous children and validate every precondition before applying any."""
     code = [
@@ -430,20 +454,26 @@ class Workflow:
             await guard("Edit")
             self.stage(agent, rid, "save")
             changed = True
-            note = f"{agent} #{rid} {plan.title}"
-            receipt = await studio.call("save_place", studio_id=sid, notes=note)
-            if not isinstance(receipt, dict) or receipt.get("status") != "Saved":
-                raise BridgeError(409, "Cloud save requires review: " + str(receipt)[:800])
+            raw = await studio.call("save_place", studio_id=sid, notes=save_note(agent, rid, plan.title))
+            receipt = save_receipt(raw)
+            if not receipt or receipt.get("status") != "Saved":
+                raise BridgeError(409, "Cloud save requires review: " + str(raw)[:800])
             with self.store._transaction() as db:
                 db.execute(
                     "UPDATE integrations SET receipt=?,stage='save_returned' WHERE request_id=?",
                     (json.dumps(receipt), rid),
                 )
-            if not receipt.get("version") or receipt.get("notesSaved") is False:
+            if not receipt.get("version"):
                 raise BridgeError(
                     409,
-                    "Save returned without a confirmed version and note. Inspect version history before retrying.",
+                    "Save returned without a confirmed version. Inspect version history before retrying.",
                 )
+            if receipt.get("notesSaved") is False:
+                # Studio confirmed the save and its version; only the note failed text moderation.
+                # Prove the saved state from the live place instead of leaving a manual reconcile.
+                await guard("Edit")
+                await self.verify_edit(studio, sid, plan)
+                receipt = {**receipt, "notes_rejected": True, "verified_after_save": True}
             self.record_save(rid, receipt)
             return receipt
         except BaseException as exc:

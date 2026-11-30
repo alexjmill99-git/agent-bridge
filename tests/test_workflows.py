@@ -34,6 +34,8 @@ class StudioFixture:
         self.save_calls = 0
         self.fail_save = False
         self.edit_ok = True
+        self.moderated_note = False
+        self.notes = None
         self.ops = []
 
     async def list(self):
@@ -77,8 +79,12 @@ class StudioFixture:
             return {}
         assert name == "save_place" and args["studio_id"] == "main"
         self.save_calls += 1
+        self.notes = args.get("notes")
         if self.fail_save:
             raise TimeoutError("reply lost")
+        if self.moderated_note:
+            return ('Saved: Saved to Roblox. Version notes were not saved: they did not pass text moderation.\n'
+                    '{"message":"Saved to Roblox.","notesSaved":false,"status":"Saved","version":124}')
         return {"status": "Saved", "version": 123, "notesSaved": True}
 
 
@@ -165,6 +171,36 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(BridgeError, "turn"):
             await self.work.integrate(A, a["id"], self.studio)
         self.assertEqual(0, self.studio.save_calls)
+        self.assertEqual("uncertain", self.work.report()["integrations"][0]["status"])
+
+    async def test_note_has_no_digits(self):
+        a = await self.queue(A)
+        await self.work.integrate(A, a["id"], self.studio)
+        self.assertNotRegex(self.studio.notes, r"\d")
+        self.assertIn("Shop change", self.studio.notes)
+
+    async def test_moderated_note_is_verified_and_recorded(self):
+        a = await self.queue(A)
+        self.studio.moderated_note = True
+        receipt = await self.work.integrate(A, a["id"], self.studio)
+        self.assertEqual(124, receipt["version"])
+        self.assertTrue(receipt["notes_rejected"] and receipt["verified_after_save"])
+        self.assertEqual("saved", self.work.report()["integrations"][0]["status"])
+        self.assertEqual(1, self.studio.save_calls)
+
+    async def test_moderated_note_with_failed_verify_stays_uncertain(self):
+        a = await self.queue(A)
+        self.studio.moderated_note = True
+        original = self.studio.evaluate
+
+        async def evaluate(sid, body, mode="Edit"):
+            if sid == "main" and body == "return true" and self.studio.save_calls:
+                return False
+            return await original(sid, body, mode)
+
+        self.studio.evaluate = evaluate
+        with self.assertRaisesRegex(BridgeError, "Edit behavior"):
+            await self.work.integrate(A, a["id"], self.studio)
         self.assertEqual("uncertain", self.work.report()["integrations"][0]["status"])
 
     async def test_ambiguous_save_is_not_retried_and_blocks_new_mutation(self):
