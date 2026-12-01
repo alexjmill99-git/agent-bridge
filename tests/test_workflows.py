@@ -1,6 +1,7 @@
 """Regression tests for retries, cloud turns, cleanup and the public MCP interface."""
 
 import asyncio
+from contextlib import closing
 import json
 from pathlib import Path
 import tempfile
@@ -253,6 +254,37 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             a["files"]["id"], self.work.begin(A, "Codex", A, ["src/shop.luau"], True)["files"]["id"]
         )
+
+    def test_begin_handoffs_are_recent_full_and_capped_with_a_count(self):
+        sender = "claude-bridge-sender"
+        self.store.dispatch("register", {"agent": sender, "provider": "Claude", "task": "send"})
+        send = lambda text, to="all": self.store.dispatch(
+            "send", {"agent": sender, "to": to, "channel": "general", "text": text}
+        )["message"]["id"]
+        old = send("stale broadcast")
+        with closing(self.store._connect()) as db, db:
+            db.execute("UPDATE messages SET created_at=created_at-90000 WHERE id=?", (old,))
+        for i in range(10):
+            send(f"recent {i}")
+        send("x" * 1000)
+        self.store.dispatch("register", {"agent": A, "provider": "Codex", "task": A})
+        direct = send("for you", to=A)
+
+        first = self.work.begin(A, "Codex", A, [], True)
+        texts = [m["text"] for m in first["handoffs"]]
+        self.assertEqual("for you", texts[0])  # unacknowledged direct message, in full
+        broadcasts = texts[1:]
+        self.assertEqual(8, len(broadcasts))
+        self.assertNotIn("stale broadcast", broadcasts)
+        self.assertEqual("x" * 1000, broadcasts[0])  # never shortened
+        note = first["handoffs_note"]
+        self.assertIn("3 more broadcasts from the last 24 h", note)
+        self.assertIn("1 broadcasts older than 24 h", note)
+
+        # A repeat call shows the same recent broadcasts again; an acknowledged direct message drops out.
+        self.store.dispatch("ack", {"agent": A, "message_id": direct})
+        again = self.work.begin(A, "Codex", A, [], True)
+        self.assertEqual(broadcasts, [m["text"] for m in again["handoffs"]])
 
     def test_snapshot_includes_untracked_sources_and_excludes_unmapped_files(self):
         (self.root / "src").mkdir()

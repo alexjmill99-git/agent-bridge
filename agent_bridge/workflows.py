@@ -19,6 +19,12 @@ from .private_studio import PrivateStudios
 from .project_settings import MAIN_PLACE
 from .store import BridgeError, _identity, _text
 
+# begin_task handoffs. The old reply (20 newest broadcasts in full, on every call) was about 20 KB that stayed
+# in each worker's context for its whole run.
+HANDOFF_HOURS = 24
+HANDOFF_LIMIT = 8
+DIRECT_LIMIT = 10
+
 
 class FileText(BaseModel):
     """Read a UTF-8 source file once when preparing the plan."""
@@ -225,16 +231,47 @@ class Workflow:
                     if row
                     else self.store.enqueue(db, agent, scopes, task, 300)
                 )
-            messages = [
-                self.store._message(db, r[0])
-                for r in db.execute(
-                    "SELECT id FROM messages WHERE kind='message' AND (recipient=? OR (recipient='all' AND channel IN ('studio','general','coordination'))) ORDER BY id DESC LIMIT 20",
-                    (agent,),
-                )
-            ]
+            messages, note = self._handoffs(db, agent)
         if claim and claim["can_acquire"]:
             claim = self.store.dispatch("acquire", {"agent": agent, "request_id": claim["id"]})["request"]
-        return {"agent": agent, "files": claim, "handoffs": messages}
+        result = {"agent": agent, "files": claim, "handoffs": messages}
+        if note:
+            result["handoffs_note"] = note
+        return result
+
+    def _handoffs(self, db, agent):
+        """Messages worth reading at task start, kept small: every call stays in the caller's context.
+
+        Unacknowledged direct messages to this worker, and broadcasts from the last HANDOFF_HOURS (newest
+        HANDOFF_LIMIT), all in full. Anything left out is counted in the note, with the inbox command.
+        """
+        direct = [
+            self.store._message(db, r[0])
+            for r in db.execute(
+                "SELECT id FROM messages m WHERE kind='message' AND recipient=? AND NOT EXISTS ("
+                "SELECT 1 FROM acknowledgments k WHERE k.message_id=m.id AND k.agent=?) "
+                "ORDER BY id DESC LIMIT ?",
+                (agent, agent, DIRECT_LIMIT),
+            )
+        ]
+        cutoff = time.time() - HANDOFF_HOURS * 3600
+        rows = db.execute(
+            "SELECT id, created_at>=? FROM messages WHERE kind='message' AND recipient='all' "
+            "AND channel IN ('studio','general','coordination') ORDER BY id DESC",
+            (cutoff,),
+        ).fetchall()
+        recent = [r[0] for r in rows if r[1]]
+        broadcasts = [self.store._message(db, i) for i in recent[:HANDOFF_LIMIT]]
+        hidden_recent, older = len(recent) - len(broadcasts), len(rows) - len(recent)
+        notes = []
+        if hidden_recent:
+            notes.append(f"{hidden_recent} more broadcasts from the last {HANDOFF_HOURS} h")
+        if older:
+            notes.append(f"{older} broadcasts older than {HANDOFF_HOURS} h")
+        if notes:
+            notes = ["Not shown: " + " and ".join(notes),
+                     f"read any of them in full with: python bridge.py inbox --agent {agent} --after <id - 1>"]
+        return direct + broadcasts, "; ".join(notes)
 
     def require_task(self, agent):
         with closing(self.store._connect()) as db:
