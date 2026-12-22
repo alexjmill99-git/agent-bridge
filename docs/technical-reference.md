@@ -8,6 +8,8 @@ Setup, commands and behavior details for Agent Bridge. For what it is and why it
 - [Studio turns](#studio-turns)
 - [Desktop window](#desktop-window)
 - [Code layout](#code-layout)
+- [Background Studio windows](#background-studio-windows)
+- ["I'm using the PC" switch](#im-using-the-pc-switch)
 - [Tests](#tests)
 
 ## Installation
@@ -156,10 +158,37 @@ Double-click **Start Agent Bridge.vbs** in the project folder, or run `python br
 | `agent_bridge/desktop.py` | Tk desktop dashboard |
 | `agent_bridge/workflows.py` | Task, cloud integration, recovery and reporting workflows |
 | `agent_bridge/private_studio.py` | Private test windows and Rojo source snapshots |
+| `agent_bridge/background_window.py` | Keeps private Studio windows off the screen |
+| `agent_bridge/pc_switch.py`, `scripts/pc_tray.py` | The owner's "I'm using the PC" switch and its tray icon |
 | `agent_bridge/studio_client.py` | Studio discovery, MCP connection and guarded proxy |
 | `agent_bridge/project_settings.py` | Project root and `agent-bridge.json` settings |
 | `scripts/launch.ps1` | Windowless launcher used by `Start Agent Bridge.vbs` |
 | `tests/` | Test suite |
+
+## Background Studio windows
+
+`open_private_test` keeps its Studio copy off the screen. Studio ignores the hidden start-up flag, so the bridge starts it suspended, runs `agent_bridge/background_window.py` beside it, then resumes it. The watcher touches only that process: it hides windows and dialogs as they appear, returns focus to the window the owner was using, and exits with Studio. MCP commands, Play, `screen_capture` and `video_capture` work while the copy is hidden. If the watcher fails, Studio opens visibly.
+
+Use the PID that `open_private_test` returned to bring a copy on screen. It then stays visible.
+
+```powershell
+python agent_bridge/background_window.py show PID
+```
+
+Set `AGENT_BRIDGE_SHOW_STUDIO=1` in the bridge's environment to open every copy visibly. Copies opened by a bridge server that was already running keep the old behavior until its session restarts. The main cloud window and copies launched outside the bridge are never hidden.
+
+## "I'm using the PC" switch
+
+Double-click **Start PC Switch.vbs** to put the switch in the system tray. Left-click the monitor icon to turn it on (orange, with a pause sign) or off (grey outline). It starts off, and quitting it or restarting the PC turns it off.
+
+While it is on, the `PreToolUse` hook in the game checkout's `.claude/settings.json` denies `computer-use` and `claude-in-chrome` calls in Claude sessions, and `begin_task` and `request_studio_pass` replies carry an `owner_using_pc` note for clients without that hook. Private Studio copies, Studio MCP calls and the built-in browser keep working. Agents check or wait with:
+
+```powershell
+python agent_bridge/pc_switch.py status
+python agent_bridge/pc_switch.py wait
+```
+
+`wait` returns 0 once the switch is off, or 1 if it is still on after 540 seconds.
 
 ## Tests
 

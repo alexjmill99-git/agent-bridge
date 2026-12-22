@@ -17,6 +17,7 @@ from pydantic import Field
 from typing import Annotated, Literal
 
 from bridge import ROOT, STATE_DIR
+from agent_bridge import pc_switch
 from agent_bridge.store import Store
 from agent_bridge.project_settings import PROJECT_NAME
 from agent_bridge.studio_client import MAIN_PLACE, connect
@@ -45,7 +46,7 @@ def create_server(work):
         game_change: bool = True,
     ) -> dict:
         """Register/resume a task, show relevant handoffs, request and acquire available file claims."""
-        return work.begin(agent, provider, task, files, game_change)
+        return {**work.begin(agent, provider, task, files, game_change), **pc_switch.notice()}
 
     @mcp.tool()
     async def open_private_test(
@@ -86,7 +87,7 @@ def create_server(work):
     @mcp.tool()
     async def request_studio_pass(agent: Agent, purpose: str, wait_seconds: Wait = 0) -> dict:
         """Get a short shared turn for cloud captures, shared desktop input or recovery. Private launches skip this queue."""
-        return await work.shared_pass(agent, purpose, wait_seconds)
+        return {**await work.shared_pass(agent, purpose, wait_seconds), **pc_switch.notice()}
 
     @mcp.tool()
     async def wait_for_turn(agent: Agent, request_id: int, wait_seconds: Wait = 45) -> dict:

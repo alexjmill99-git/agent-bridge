@@ -10,17 +10,20 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
 from filelock import FileLock
 import psutil
 
+from . import background_window
 from .project_settings import SCRATCH
 from .store import BridgeError, _identity
 from .studio_client import studio_install
 
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+CREATE_SUSPENDED = 0x00000004
 
 
 def snapshot_sources(root, project, dest):
@@ -84,7 +87,7 @@ def owned_process(pid, started):
         return None
 
 
-def spawn(args, cwd, hidden_window=False):
+def spawn(args, cwd, hidden_window=False, suspended=False):
     startup = None
     if hidden_window and hasattr(subprocess, "STARTUPINFO"):
         startup = subprocess.STARTUPINFO()
@@ -94,11 +97,31 @@ def spawn(args, cwd, hidden_window=False):
         [str(x) for x in args],
         cwd=cwd,
         startupinfo=startup,
-        creationflags=HIDDEN,
+        creationflags=HIDDEN | (CREATE_SUSPENDED if suspended else 0),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+
+
+def keep_in_background(proc):
+    """Studio shows itself despite the hidden start-up flag, so a watcher hides this one process.
+
+    The process starts suspended so that its splash screen cannot beat the watcher. It
+    always resumes, even if the watcher fails, since a visible Studio still works.
+    """
+    try:
+        watcher = spawn(
+            [sys.executable, background_window.__file__, "watch", proc.pid, repr(proc.create_time())],
+            Path(background_window.__file__).parent,
+        )
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and watcher.poll() is None:
+            if background_window.watching(proc.pid):
+                break
+            time.sleep(0.05)
+    finally:
+        proc.resume()
 
 
 def launched_copy(row):
@@ -217,10 +240,16 @@ class PrivateStudios:
                 self.update(agent, pid=proc.pid, started=proc.create_time())
             if not matches and not proc:
                 exe = studio_install() / "RobloxStudioBeta.exe"
+                background = background_window.enabled()
                 proc = spawn(
-                    [exe, "--task", "EditFile", "--localPlaceFile", file], folder, hidden_window=True
+                    [exe, "--task", "EditFile", "--localPlaceFile", file],
+                    folder,
+                    hidden_window=True,
+                    suspended=background,
                 )
                 self.update(agent, pid=proc.pid, started=proc.create_time(), state="opening")
+                if background:
+                    await asyncio.to_thread(keep_in_background, proc)
             deadline = time.monotonic() + wait_seconds
             while not matches and time.monotonic() < deadline:
                 await asyncio.sleep(0.7)
